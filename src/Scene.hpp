@@ -6,6 +6,7 @@
 #include "Camera.hpp"
 #include "Render.hpp"
 #include "Environment.hpp"
+#include "GeometryLibrary.hpp"
 #include "asset/Asset.hpp"
 #include "animation/Animation.hpp"
 
@@ -16,6 +17,17 @@
 #include <vector>
 
 using namespace cu::math;
+
+// Who a piece of geometry is, for whoever keeps it on the GPU once for every draw sharing it:
+// the geometry of a model shared by its instances (`shared`), or a mesh of its own (`mesh`, an
+// id no other mesh ever gets).
+struct GeometryKey
+{
+	const void* shared = nullptr;
+	uint64_t mesh = 0;
+	bool operator==(const GeometryKey&) const = default;
+	auto operator<=>(const GeometryKey&) const = default;
+};
 
 struct DrawCallView
 {
@@ -28,27 +40,15 @@ struct DrawCallView
 	bool             visible = true;
 	const std::vector<mat4>* bones = nullptr; // pose of a skinned asset, shared by its sub meshes
 	bool             viewModel = false;
-};
-
-// One piece of geometry of the scene, as Scene::placeGeometry() hands it out: what the
-// instances of a model share (`shared`, kept alive by whoever holds this pointer, so no other
-// geometry takes its address meanwhile), or a mesh of its own (`mesh`, an id no other mesh gets).
-struct GeometryView
-{
-	std::shared_ptr<const ModelMesh> shared;
-	uint64_t mesh = 0;
-	const std::vector<Vertex>& vertices;
-	const std::vector<VertexSkin>& skin; // empty, or one per vertex
-	// One list per sub mesh, triangles into `vertices`; sub meshes may share one.
-	std::vector<const std::vector<uint32_t>*> indices;
-};
-
-// Where a piece of geometry is in the GPU buffers: its first vertex, and the first index of
-// each of its sub meshes.
-struct GeometryPlacement
-{
-	uint32_t firstVertex = 0;
-	std::vector<uint32_t> firstIndex;
+	// The asset drawn, and the geometry of the sub mesh: its vertices, their skin (empty, or one
+	// per vertex) and its triangles. `owner` holds a shared geometry alive (null for a mesh of
+	// its own): whoever keeps a copy of the pointer keeps the geometry, and its address.
+	const std::string* asset = nullptr;
+	GeometryKey geometry;
+	const std::shared_ptr<const ModelMesh>* owner = nullptr;
+	const std::vector<Vertex>* vertices = nullptr;
+	const std::vector<VertexSkin>* skin = nullptr;
+	const std::vector<uint32_t>* indices = nullptr;
 };
 
 // Closest intersection found by Scene::raycast().
@@ -75,8 +75,9 @@ private:
 
 	std::unordered_map<std::string, Texture> textures_;
 	std::unordered_map<std::string, Material> materials_;
-	// Geometry of the models with an instance in the scene, by model name and mesh.
-	std::unordered_map<std::string, std::vector<std::weak_ptr<const ModelMesh>>> modelGeometry_;
+	// Where the geometry of the models and meshes is kept, shared with the other scenes using the
+	// same library: one of its own until setLibrary().
+	std::shared_ptr<GeometryLibrary> library_ = std::make_shared<GeometryLibrary>();
 	std::unordered_map<std::string, Asset> assets_;
 	std::unordered_map<std::string, Camera> cameras_;
 
@@ -94,6 +95,8 @@ private:
 
 	friend class sceneIO::tdr::SceneLoader;
 
+	void forEachSubMeshOf(const std::string& key, const Asset& asset, const std::function<void(const DrawCallView&)>& callback) const;
+
 public:
 	Scene() = default;
 	Scene(Scene&&) = default;
@@ -107,24 +110,36 @@ public:
 	// One entry per vertex, in the order of loadVertices(); zeros for what is not skinned.
 	void loadVertexSkins(VertexSkin *buffer);
 	void loadIndices(uint32_t *buffer);
-	// For whoever keeps GPU buffers up to date as assets come and go, instead of the four above:
-	// calls `place` once for each piece of geometry (once for all the instances sharing one) and
-	// records where it says it is, which forEachSubMesh() then reports.
-	void placeGeometry(const std::function<GeometryPlacement(const GeometryView&)>& place);
 	void loadHierarchy();
 
 	void forEachSubMesh(std::function<void(const DrawCallView&)> callback) const;
+	// The sub meshes of one asset, in the order the call above gives them.
+	void forEachSubMesh(const std::string& name, std::function<void(const DrawCallView&)> callback) const;
 
 	// Adds `asset` under `name`. Returns nullptr if the name is empty or already taken.
 	Asset* addAsset(const std::string& name, Asset&& asset);
-	// Adds an object made of one mesh: `indices` are triangles into `vertices`.
+	// The geometry library: give the same one to every scene that may draw the same models, so
+	// that they are kept (and on the GPU) once. Before the first asset is added.
+	void setLibrary(std::shared_ptr<GeometryLibrary> library) { library_ = std::move(library); }
+	const std::shared_ptr<GeometryLibrary>& library() const { return library_; }
+
+	// Adds an object made of one mesh: `indices` are triangles into `vertices`. A small mesh whose
+	// vertices and indices are those of one already in a scene of the library shares its
+	// geometry (the pools of the game add the same shape many times): it goes once to the GPU.
 	Asset* addMesh(const std::string& name, std::vector<Vertex> vertices, std::vector<uint32_t> indices,
 				   const std::string& material = "default");
+	// Adds an object drawing the mesh loaded in the library under `mesh` (GeometryLibrary::loadMesh()).
+	Asset* addMesh(const std::string& name, const std::string& mesh, const std::string& material = "default");
+	// Adds an object drawing `geometry`, a mesh already kept somewhere (a mesh of a model, a mesh
+	// shared by the other addMesh()): nothing is copied. A skinned one stands in its rest pose.
+	Asset* addMesh(const std::string& name, std::shared_ptr<const ModelMesh> geometry, const std::string& material = "default");
 	// Adds an instance of `model`, in its rest pose: every instance has its own pose
 	// (Asset::setBoneMatrices()); the geometry, materials and textures are those of the first
 	// instance added and shared by the others, so a model is found by its name and must not
 	// change between two instances.
 	Asset* addModel(const std::string& name, const Model& model);
+	// Adds an instance of the model loaded in the library under `model` (GeometryLibrary::loadModel()).
+	Asset* addModel(const std::string& name, const std::string& model);
 	bool removeAsset(const std::string& name);
 
 	// Adds `texture` under `name`. Returns nullptr if the name is empty or already taken.

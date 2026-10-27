@@ -117,6 +117,9 @@ private:
 	bool visible_ = true;
 	std::unordered_map<std::string, std::string> materialOverrides_; // material of the meshes -> the one drawn instead
 	std::vector<mat4> bones_; // one per Model::bones when the asset comes from a model
+	// Counts the asset as a user of the name of the library it was made from, as long as it
+	// lives (GeometryLibrary::use()): a name in use is not unloaded.
+	std::shared_ptr<void> libraryUse_;
 	bool viewModel_ = false;
 
 	BVH blas_;

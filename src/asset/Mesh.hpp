@@ -23,7 +23,7 @@ private:
 	// GPU related variables
 	uint32_t vertexBufferOffset_ = UINT32_MAX;
 	uint32_t vertexCount_ = 0;
-	// Who this mesh is for whoever keeps its geometry on the GPU (Scene::placeGeometry()):
+	// Who this mesh is for whoever keeps its geometry on the GPU (DrawCallView::geometry):
 	// never given to another mesh, kept when the mesh is moved.
 	uint64_t id_ = nextId();
 

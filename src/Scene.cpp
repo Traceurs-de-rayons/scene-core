@@ -169,84 +169,57 @@ void Scene::loadIndices(uint32_t *buffer)
 	}
 }
 
-void Scene::placeGeometry(const std::function<GeometryPlacement(const GeometryView&)>& place)
-{
-	std::unordered_map<const ModelMesh*, GeometryPlacement> placed;
-
-	for (auto& [key, asset] : assets_)
-	{
-		if (!std::holds_alternative<Asset::ObjectData>(asset.content_)) continue;
-
-		for (auto& mesh : std::get<Asset::ObjectData>(asset.content_).meshes)
-		{
-			GeometryPlacement where;
-			if (mesh->shared_)
-			{
-				auto found = placed.find(mesh->shared_.get());
-				if (found == placed.end())
-				{
-					GeometryView view{mesh->shared_, 0, mesh->shared_->vertices, mesh->shared_->skin, {}};
-					view.indices.assign(mesh->subMeshes_.size(), &mesh->shared_->indices);
-					found = placed.emplace(mesh->shared_.get(), place(view)).first;
-				}
-				where = found->second;
-			}
-			else
-			{
-				GeometryView view{nullptr, mesh->id_, mesh->vertices_, mesh->skin_, {}};
-				for (const auto& submesh : mesh->subMeshes_)
-					view.indices.push_back(&submesh->indices_);
-				where = place(view);
-			}
-
-			mesh->vertexBufferOffset_ = where.firstVertex;
-			mesh->vertexCount_ = static_cast<uint32_t>(mesh->vertices().size());
-			for (size_t i = 0; i < mesh->subMeshes_.size(); ++i)
-			{
-				SubMesh& submesh = *mesh->subMeshes_[i];
-				submesh.indicesBufferOffset_ = i < where.firstIndex.size() ? where.firstIndex[i] : 0;
-				submesh.indicesCount_ = static_cast<uint32_t>((mesh->shared_ ? mesh->shared_->indices : submesh.indices_).size());
-			}
-		}
-	}
-}
-
 void Scene::forEachSubMesh(std::function<void(const DrawCallView&)> callback) const
 {
 	for (const auto& [key, asset] : assets_)
+		forEachSubMeshOf(key, asset, callback);
+}
+
+void Scene::forEachSubMesh(const std::string& name, std::function<void(const DrawCallView&)> callback) const
+{
+	if (const auto it = assets_.find(name); it != assets_.end())
+		forEachSubMeshOf(it->first, it->second, callback);
+}
+
+void Scene::forEachSubMeshOf(const std::string& key, const Asset& asset, const std::function<void(const DrawCallView&)>& callback) const
+{
+	if (!std::holds_alternative<Asset::ObjectData>(asset.content_)) return;
+
+	const auto& objectData = std::get<Asset::ObjectData>(asset.content_);
+
+	for (const auto& mesh : objectData.meshes)
 	{
-		if (!std::holds_alternative<Asset::ObjectData>(asset.content_)) continue;
-
-		const auto& objectData = std::get<Asset::ObjectData>(asset.content_);
-
-		for (const auto& mesh : objectData.meshes)
+		for (const auto& submesh : mesh->subMeshes_)
 		{
-			for (const auto& submesh : mesh->subMeshes_)
-			{
-				auto matIt = materials_.end();
-				if (const auto replaced = asset.materialOverrides_.find(submesh->parsed_mat_name_); replaced != asset.materialOverrides_.end())
-					matIt = materials_.find(replaced->second);
-				if (matIt == materials_.end())
-					matIt = materials_.find(submesh->parsed_mat_name_);
-				const Material *mat = nullptr;
-				if (matIt == materials_.end())
-					mat = &default_material_;
-				else
-					mat = &(matIt->second);
+			auto matIt = materials_.end();
+			if (const auto replaced = asset.materialOverrides_.find(submesh->parsed_mat_name_); replaced != asset.materialOverrides_.end())
+				matIt = materials_.find(replaced->second);
+			if (matIt == materials_.end())
+				matIt = materials_.find(submesh->parsed_mat_name_);
+			const Material *mat = nullptr;
+			if (matIt == materials_.end())
+				mat = &default_material_;
+			else
+				mat = &(matIt->second);
 
-				DrawCallView view {
-					.verticesIndex = mesh->vertexBufferOffset_,
-					.verticesCount = mesh->vertexCount_,
-					.indicesIndex = submesh->indicesBufferOffset_,
-					.indecesCount = submesh->indicesCount_,
-					.material = *mat,
-					.transform = asset.transform_,
-					.visible = asset.visible_,
-					.bones = asset.bones_.empty() ? nullptr : &asset.bones_,
-					.viewModel = asset.viewModel_,
-				};
-				callback(view);
-			}
+			DrawCallView view {
+				.verticesIndex = mesh->vertexBufferOffset_,
+				.verticesCount = mesh->vertexCount_,
+				.indicesIndex = submesh->indicesBufferOffset_,
+				.indecesCount = submesh->indicesCount_,
+				.material = *mat,
+				.transform = asset.transform_,
+				.visible = asset.visible_,
+				.bones = asset.bones_.empty() ? nullptr : &asset.bones_,
+				.viewModel = asset.viewModel_,
+				.asset = &key,
+				.geometry = mesh->shared_ ? GeometryKey{mesh->shared_.get(), 0} : GeometryKey{nullptr, mesh->id_},
+				.owner = mesh->shared_ ? &mesh->shared_ : nullptr,
+				.vertices = &mesh->vertices(),
+				.skin = &mesh->skin(),
+				.indices = mesh->shared_ ? &mesh->shared_->indices : &submesh->indices_,
+			};
+			callback(view);
 		}
 	}
 }
@@ -264,6 +237,11 @@ Asset* Scene::addAsset(const std::string& name, Asset&& asset)
 	return &added;
 }
 
+// Meshes up to this many vertices share their geometry when it is the same (Scene::addMesh()):
+// what repeats is small (effects, items, parts), and the large meshes of a map are each unique,
+// so they are not even hashed.
+static constexpr size_t kShareableVertices = 65536;
+
 Asset* Scene::addMesh(const std::string& name, std::vector<Vertex> vertices, std::vector<uint32_t> indices,
 					  const std::string& material)
 {
@@ -277,10 +255,15 @@ Asset* Scene::addMesh(const std::string& name, std::vector<Vertex> vertices, std
 	}
 
 	auto submesh = std::make_unique<SubMesh>(material);
-	submesh->indices_ = std::move(indices);
-
 	auto mesh = std::make_unique<Mesh>(name);
-	mesh->vertices_ = std::move(vertices);
+
+	if (vertices.size() <= kShareableVertices)
+		mesh->shared_ = library_->sameMesh(name, std::move(vertices), std::move(indices));
+	else
+	{
+		submesh->indices_ = std::move(indices);
+		mesh->vertices_ = std::move(vertices);
+	}
 	mesh->subMeshes_.push_back(std::move(submesh));
 
 	Asset::ObjectData object;
@@ -290,6 +273,45 @@ Asset* Scene::addMesh(const std::string& name, std::vector<Vertex> vertices, std
 	asset.content_ = std::move(object);
 	asset.material_ = material;
 	return addAsset(name, std::move(asset));
+}
+
+Asset* Scene::addMesh(const std::string& name, const std::string& mesh, const std::string& material)
+{
+	std::shared_ptr<const ModelMesh> geometry = library_->mesh(mesh);
+	if (!geometry)
+		return nullptr;
+	Asset* result = addMesh(name, std::move(geometry), material);
+	if (result)
+		result->libraryUse_ = library_->use(mesh);
+	return result;
+}
+
+Asset* Scene::addMesh(const std::string& name, std::shared_ptr<const ModelMesh> geometry, const std::string& material)
+{
+	if (!geometry || geometry->vertices.empty() || geometry->indices.empty())
+		return nullptr;
+	const bool skinned = !geometry->skin.empty();
+
+	auto added = std::make_unique<Mesh>(name);
+	added->shared_ = std::move(geometry);
+	added->subMeshes_.push_back(std::make_unique<SubMesh>(material));
+
+	Asset::ObjectData object;
+	object.meshes.push_back(std::move(added));
+
+	Asset asset;
+	asset.content_ = std::move(object);
+	asset.material_ = material;
+	// Skinned, without the skeleton of its model: every bone where it rests, so is every vertex.
+	if (skinned)
+		asset.bones_.assign(256, mat4::identity());
+	return addAsset(name, std::move(asset));
+}
+
+Asset* Scene::addModel(const std::string& name, const std::string& model)
+{
+	const std::shared_ptr<const Model> loaded = library_->model(model);
+	return loaded ? addModel(name, *loaded) : nullptr;
 }
 
 Asset* Scene::addModel(const std::string& name, const Model& model)
@@ -317,10 +339,9 @@ Asset* Scene::addModel(const std::string& name, const Model& model)
 		addMaterial(material);
 	}
 
-	// So is the geometry: instances only differ by their pose. It is copied from the first
-	// instance added, and kept for as long as one of them is in the scene.
-	std::vector<std::weak_ptr<const ModelMesh>>& geometry = modelGeometry_[model.name];
-	geometry.resize(model.meshes.size());
+	// So is the geometry: instances only differ by their pose. It is the one loaded in the
+	// library under the name of the model, or copied from the first instance added and kept for
+	// as long as one of them is in a scene of the library.
 
 	Asset::ObjectData object;
 	for (size_t i = 0; i < model.meshes.size(); ++i)
@@ -332,12 +353,7 @@ Asset* Scene::addModel(const std::string& name, const Model& model)
 		auto submesh = std::make_unique<SubMesh>(prefix + source.material);
 
 		auto mesh = std::make_unique<Mesh>(source.name);
-		mesh->shared_ = geometry[i].lock();
-		if (!mesh->shared_ || mesh->shared_->vertices.size() != source.vertices.size() || mesh->shared_->indices.size() != source.indices.size())
-		{
-			mesh->shared_ = std::make_shared<const ModelMesh>(source);
-			geometry[i] = mesh->shared_;
-		}
+		mesh->shared_ = library_->modelMesh(model, i);
 		mesh->subMeshes_.push_back(std::move(submesh));
 		object.meshes.push_back(std::move(mesh));
 	}
@@ -349,7 +365,10 @@ Asset* Scene::addModel(const std::string& name, const Model& model)
 	Pose pose;
 	restPose(model, pose);
 	computeBoneMatrices(model, pose, asset.bones_);
-	return addAsset(name, std::move(asset));
+	Asset* result = addAsset(name, std::move(asset));
+	if (result)
+		result->libraryUse_ = library_->use(model.name); // the model is in use under its name, loaded by name or not
+	return result;
 }
 
 Texture* Scene::addTexture(const std::string& name, Texture&& texture)
