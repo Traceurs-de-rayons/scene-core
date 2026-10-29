@@ -47,3 +47,23 @@ struct Material
 	std::optional<std::string> normal_map;
 	std::optional<float> normal_intensity;
 };
+
+// Puts `prefix` before the name of every image `material` names (albedo, metallic, roughness,
+// occlusion, emission, normal map): what a model added to a scene does to its textures, whose
+// names are only unique within their file.
+inline void prefixTextures(Material& material, const std::string& prefix)
+{
+	const auto rename = [&](auto& param) {
+		if (param && std::holds_alternative<std::string>(param->value))
+			param->value = prefix + std::get<std::string>(param->value);
+	};
+	rename(material.albedo);
+	rename(material.metallic);
+	rename(material.roughness);
+	rename(material.transmission);
+	rename(material.ambient_occlusion);
+	rename(material.emission_strength);
+	rename(material.emission_color);
+	if (material.normal_map && !material.normal_map->empty())
+		*material.normal_map = prefix + *material.normal_map;
+}

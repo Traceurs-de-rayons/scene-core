@@ -115,6 +115,10 @@ public:
 	void forEachSubMesh(std::function<void(const DrawCallView&)> callback) const;
 	// The sub meshes of one asset, in the order the call above gives them.
 	void forEachSubMesh(const std::string& name, std::function<void(const DrawCallView&)> callback) const;
+	// The same walk, but a hidden asset is only counted: `hidden` gets the number of its sub
+	// meshes, which take their places in the order, and nothing of them is looked up. For what
+	// runs every frame over scenes that keep many assets hidden.
+	void forEachVisibleSubMesh(const std::function<void(const DrawCallView&)>& visible, const std::function<void(size_t)>& hidden) const;
 
 	// Adds `asset` under `name`. Returns nullptr if the name is empty or already taken.
 	Asset* addAsset(const std::string& name, Asset&& asset);

@@ -181,6 +181,25 @@ void Scene::forEachSubMesh(const std::string& name, std::function<void(const Dra
 		forEachSubMeshOf(it->first, it->second, callback);
 }
 
+void Scene::forEachVisibleSubMesh(const std::function<void(const DrawCallView&)>& visible, const std::function<void(size_t)>& hidden) const
+{
+	for (const auto& [key, asset] : assets_)
+	{
+		if (asset.visible_)
+		{
+			forEachSubMeshOf(key, asset, visible);
+			continue;
+		}
+		if (!std::holds_alternative<Asset::ObjectData>(asset.content_))
+			continue;
+		size_t count = 0;
+		for (const auto& mesh : std::get<Asset::ObjectData>(asset.content_).meshes)
+			count += mesh->subMeshes_.size();
+		if (count > 0)
+			hidden(count);
+	}
+}
+
 void Scene::forEachSubMeshOf(const std::string& key, const Asset& asset, const std::function<void(const DrawCallView&)>& callback) const
 {
 	if (!std::holds_alternative<Asset::ObjectData>(asset.content_)) return;
@@ -334,8 +353,7 @@ Asset* Scene::addModel(const std::string& name, const Model& model)
 	for (Material material : model.materials)
 	{
 		material.name = prefix + material.name;
-		if (material.albedo && std::holds_alternative<std::string>(material.albedo->value))
-			material.albedo->value = prefix + std::get<std::string>(material.albedo->value);
+		prefixTextures(material, prefix);
 		addMaterial(material);
 	}
 

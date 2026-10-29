@@ -105,8 +105,7 @@ int Model::attach(const Model& part, int node, const mat4& placement)
 	for (Material material : part.materials)
 	{
 		material.name = prefix + material.name;
-		if (material.albedo && std::holds_alternative<std::string>(material.albedo->value))
-			material.albedo->value = prefix + std::get<std::string>(material.albedo->value);
+		prefixTextures(material, prefix);
 		materials.push_back(std::move(material));
 	}
 
