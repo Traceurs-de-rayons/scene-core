@@ -119,8 +119,8 @@ private:
 	BVH blas_;
 	uint32_t blasIndex_;
 
-	friend void sceneIO::parser::parseObj(Asset& asset, std::istream& in,
-										  sceneIO::parser::ObjErrorCollector& errors,
+	friend void tdr::obj::parseObj(Asset& asset, std::istream& in,
+										  tdr::obj::ObjErrorCollector& errors,
 										  uint64_t startLine, uint64_t startColumn);
 	friend class sceneIO::tdr::SceneLoader;
 	friend class Scene;

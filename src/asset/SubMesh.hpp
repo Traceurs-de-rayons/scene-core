@@ -10,7 +10,7 @@
 class Asset;
 class Scene;
 
-namespace sceneIO::parser {
+namespace tdr::obj {
 	class ObjErrorCollector;
 	void parseObj(Asset& asset, std::istream& in, ObjErrorCollector& errors,
 				  uint64_t startLine, uint64_t startColumn);
@@ -32,8 +32,8 @@ private:
 	uint32_t indicesBufferOffset_ = UINT32_MAX;
 	uint32_t indicesCount_ = 0;
 
-	friend void sceneIO::parser::parseObj(Asset& asset, std::istream& in,
-										  sceneIO::parser::ObjErrorCollector& errors,
+	friend void tdr::obj::parseObj(Asset& asset, std::istream& in,
+										  tdr::obj::ObjErrorCollector& errors,
 										  uint64_t startLine, uint64_t startColumn);
 	friend class Scene;
 
